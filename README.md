@@ -39,6 +39,10 @@ Configuración por variables de entorno:
 
 `call` no llama a métodos que emiten (pedir CAE, autorizar, aceptar o rechazar una FCE): eso va por su propia tool.
 
+## Ejemplos
+
+[docs/ejemplos-de-uso.md](docs/ejemplos-de-uso.md): qué se le pide al asistente y qué hace con las tools, desde conectarse hasta facturar, anular y consultar.
+
 ## Skill
 
 [skills/facturar-arca/SKILL.md](skills/facturar-arca/SKILL.md) guía al modelo para emitir y consultar comprobantes con estas tools: conexión, qué comprobante corresponde, cómo armar los importes, confirmación antes de autorizar y consulta de a un comprobante. [ejemplos.md](skills/facturar-arca/ejemplos.md) tiene cada llamada con la respuesta real de homologación. Se instala copiando la carpeta en `.claude/skills/` (Claude Code) o en el lugar de skills de cada cliente.
