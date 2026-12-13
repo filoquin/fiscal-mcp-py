@@ -1,6 +1,8 @@
 """SOAP access to the ARCA services, with the trace of each call."""
 
 import logging
+import threading
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -8,7 +10,7 @@ from lxml import etree
 from requests.adapters import HTTPAdapter
 from urllib3.util.ssl_ import create_urllib3_context
 from zeep import Client, Transport
-from zeep.cache import InMemoryCache
+from zeep.wsdl import Document
 
 from .errors import FiscalWsError
 
@@ -17,9 +19,12 @@ _logger = logging.getLogger(__name__)
 # Some *.afip.gov.ar servers use a DH key too small for the default cipher list
 ARCA_CIPHERS = "DEFAULT:!DH"
 TIMEOUT = 60
+WSDL_TTL = 24 * 60 * 60
+WSDL_RETRY = 5 * 60
 
-# shared so the wsdl of each service is downloaded once per ttl, not once per call
-_wsdl_caches: dict[int, InMemoryCache] = {}
+# parsed wsdl and its expiry per url, shared by every call: it barely changes and fetching it is slow
+_documents: dict[str, tuple[Document, float]] = {}
+_document_locks: dict[str, threading.Lock] = {}
 
 
 class FiscalHTTPAdapter(HTTPAdapter):
@@ -63,16 +68,31 @@ class CallResult:
     xml_response: str | None
 
 
-def build_client(url: str, wsdl_cache_ttl: int = 300) -> tuple[Client, FiscalTransport]:
-    """zeep client for a service url, with the wsdl cache and the trace of its calls."""
-    cache = None
-    if wsdl_cache_ttl > 0:
-        cache = _wsdl_caches.setdefault(wsdl_cache_ttl, InMemoryCache(timeout=wsdl_cache_ttl))
-    transport = FiscalTransport(cache=cache, operation_timeout=TIMEOUT, timeout=TIMEOUT)
-    try:
-        return Client(url, transport=transport), transport
-    except Exception as error:
-        raise FiscalWsError(f"Could not connect to {url}: {error}") from error
+def _document(url: str, ttl: int) -> Document:
+    """Parsed wsdl of a url, downloaded again only after ttl seconds (0: every time)."""
+    with _document_locks.setdefault(url, threading.Lock()):
+        cached = _documents.get(url)
+        now = time.monotonic()
+        if cached and ttl > 0 and now < cached[1]:
+            return cached[0]
+        try:
+            document = Document(url, FiscalTransport(operation_timeout=TIMEOUT, timeout=TIMEOUT))
+        except Exception as error:
+            if cached:
+                # ARCA is down or slow: the expired wsdl still describes the service
+                _logger.warning("Could not refresh the wsdl of %s, keeping the cached one: %s", url, error)
+                _documents[url] = (cached[0], now + WSDL_RETRY)
+                return cached[0]
+            raise FiscalWsError(f"Could not connect to {url}: {error}") from error
+        _documents[url] = (document, now + ttl)
+        return document
+
+
+def build_client(url: str, wsdl_cache_ttl: int = WSDL_TTL) -> tuple[Client, FiscalTransport]:
+    """zeep client for a service url, over the cached wsdl, with the trace of its own calls."""
+    document = _document(url, wsdl_cache_ttl)
+    transport = FiscalTransport(operation_timeout=TIMEOUT, timeout=TIMEOUT)
+    return Client(document, transport=transport), transport
 
 
 def call_service(client: Client, transport: FiscalTransport, method: str, payload: dict) -> CallResult:

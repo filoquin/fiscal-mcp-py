@@ -9,9 +9,10 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 
 from ..core.errors import AccessDenied, FiscalWsError, SessionError
-from ..core.registry import WSAA_CODE, Environment, Mapping, Registry
+from ..core.registry import WSAA_CODE, Environment, Registry
 from ..core.transport import CallResult, build_client, call_service
 from ..core.wsaa import Ticket, build_tra, login, sign_tra
+from ..core.wsdl import with_credentials
 from ..stores.clients import Client
 from ..stores.secrets import SecretResolver
 from ..stores.sessions import Session, SqliteSessionStore
@@ -21,18 +22,6 @@ CUIT = re.compile(r"^\d{11}$")
 
 def cert_fingerprint(cert_pem: bytes) -> str:
     return x509.load_pem_x509_certificate(cert_pem).fingerprint(hashes.SHA256()).hex()
-
-
-def auth_payload(style: str, ticket: Ticket, cuit: str) -> dict[str, Any]:
-    """Credentials, in the shape the called method expects them."""
-    if style == "none":
-        return {}
-    credentials = {"token": ticket.token, "sign": ticket.sign, "cuitRepresentada": cuit}
-    if style == "plain":
-        return credentials
-    if style == "request":
-        return {"authRequest": credentials}
-    return {"Auth": {"Token": ticket.token, "Sign": ticket.sign, "Cuit": cuit}}
 
 
 def ticket_info(ticket: Ticket) -> dict[str, Any]:
@@ -58,7 +47,7 @@ class SessionService:
         registry: Registry,
         sessions: SqliteSessionStore,
         secrets: SecretResolver,
-        wsdl_cache_ttl: int = 300,
+        wsdl_cache_ttl: int = 86400,
     ):
         self.registry = registry
         self.sessions = sessions
@@ -171,21 +160,21 @@ class SessionService:
     def logout(self, client: Client, session_id: str) -> None:
         self.sessions.delete(session_id, client.id)
 
-    def call(self, client: Client, session_id: str, mapping: Mapping, payload: dict[str, Any]) -> CallResult:
-        """Call the method of a mapping with the credentials of the session."""
-        session = self.get(client, session_id)
-        ticket = session.tickets.get(mapping.service)
+    def _ticket(self, session: Session, service: str) -> Ticket:
+        ticket = session.tickets.get(service)
         if ticket is None:
-            raise SessionError(f"The session has no ticket for {mapping.service}: log in to it")
+            raise SessionError(f"The session has no ticket for {service}: log in to it")
         if not ticket.is_valid():
-            raise SessionError(f"The ticket for {mapping.service} expired: log in again")
-        auth = auth_payload(mapping.auth_style, ticket, session.cuit)
-        if mapping.auth_style == "inline":
-            # the export and fiscal bond services take the parameters inside the credentials block
-            auth["Auth"].update(payload)
-            full_payload = auth
-        else:
-            full_payload = {**auth, **payload}
-        url = self.registry.service(mapping.service).url(session.environment)
+            raise SessionError(f"The ticket for {service} expired: log in again")
+        return ticket
+
+    def call_method(
+        self, client: Client, session_id: str, service: str, method: str, params: dict[str, Any]
+    ) -> CallResult:
+        """Call any method of a service, with the credentials where its WSDL expects them."""
+        session = self.get(client, session_id)
+        ticket = self._ticket(session, service)
+        url = self.registry.service(service).url(session.environment)
         soap_client, transport = build_client(url, self.wsdl_cache_ttl)
-        return call_service(soap_client, transport, mapping.method, full_payload)
+        payload = with_credentials(soap_client, method, params, ticket, session.cuit)
+        return call_service(soap_client, transport, method, payload)

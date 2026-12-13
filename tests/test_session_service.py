@@ -6,7 +6,7 @@ from fiscal_mcp.core.errors import AccessDenied, FiscalWsError, SessionError
 from fiscal_mcp.core.registry import Environment, load_registry
 from fiscal_mcp.core.wsaa import Ticket
 from fiscal_mcp.services import sessions as sessions_module
-from fiscal_mcp.services.sessions import SessionService, auth_payload
+from fiscal_mcp.services.sessions import SessionService
 from fiscal_mcp.stores.clients import Client, JsonClientStore
 from fiscal_mcp.stores.secrets import LocalFileSecretStore, SecretResolver
 from fiscal_mcp.stores.sessions import SqliteSessionStore
@@ -118,18 +118,8 @@ def test_revoked_cuit_closes_access(service):
 
 def test_call_needs_a_ticket_for_the_service(service):
     opened = service.login(CLIENT, CUIT, Environment.HOMOLOGATION, ["wsfe"], "local:acme")
-    mapping = load_registry().service("ws_sr_padron_a5").mapping("person")
     with pytest.raises(SessionError, match="no ticket for ws_sr_padron_a5"):
-        service.call(CLIENT, opened["session_id"], mapping, {})
-
-
-def test_auth_payload_styles():
-    now = datetime.now().astimezone()
-    ticket = Ticket("wsfe", "T", "S", now, now)
-    assert auth_payload("none", ticket, CUIT) == {}
-    assert auth_payload("plain", ticket, CUIT) == {"token": "T", "sign": "S", "cuitRepresentada": CUIT}
-    assert auth_payload("request", ticket, CUIT)["authRequest"]["token"] == "T"
-    assert auth_payload("block", ticket, CUIT) == {"Auth": {"Token": "T", "Sign": "S", "Cuit": CUIT}}
+        service.call_method(CLIENT, opened["session_id"], "ws_sr_padron_a5", "getPersona_v2", {})
 
 
 def test_client_store(tmp_path):

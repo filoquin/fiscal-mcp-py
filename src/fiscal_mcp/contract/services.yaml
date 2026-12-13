@@ -1,12 +1,17 @@
-# Generated from the data of the Odoo module l10n_ar_fiscal_ws. Do not edit by hand.
 services:
 - code: LoginCms
   name: Autenticación (WSAA)
   urls:
     production: https://wsaa.afip.gov.ar/ws/services/LoginCms?wsdl
     homologation: https://wsaahomo.afip.gov.ar/ws/services/LoginCms?wsdl
+- code: ws_sr_constancia_inscripcion
+  name: Constancia de inscripción (padrón)
+  urls:
+    production: https://aws.arca.gob.ar/sr-padron/webservices/personaServiceA5?wsdl
+    # the manual gives awshomo.arca.gob.ar, which does not resolve
+    homologation: https://awshomo.afip.gov.ar/sr-padron/webservices/personaServiceA5?wsdl
 - code: ws_sr_padron_a5
-  name: Padrón alcance 5
+  name: Padrón alcance 5 (deprecado, usar ws_sr_constancia_inscripcion)
   urls:
     production: https://aws.afip.gov.ar/sr-padron/webservices/personaServiceA5?wsdl
     homologation: https://awshomo.afip.gov.ar/sr-padron/webservices/personaServiceA5?wsdl
@@ -30,3 +35,8 @@ services:
   urls:
     production: https://servicios1.afip.gov.ar/wsbfe/service.asmx?WSDL
     homologation: https://wswhomo.afip.gov.ar/wsbfe/service.asmx?WSDL
+- code: miargentina-ws
+  name: Mi Argentina WS (información laboral de un CUIL)
+  urls:
+    production: https://wswss.afip.gob.ar/miargentina-ws/servicios.asmx?wsdl
+    homologation: https://webserviceshomoext.afip.gob.ar/miargentina-ws/servicios.asmx?wsdl

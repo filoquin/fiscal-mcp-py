@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     data_dir: Path = Path.home() / ".local" / "share" / "fiscal-mcp"
     host: str = "127.0.0.1"
     port: int = 8000
-    wsdl_cache_ttl: int = 300
+    wsdl_cache_ttl: int = 86400
 
     @property
     def secrets_dir(self) -> Path:

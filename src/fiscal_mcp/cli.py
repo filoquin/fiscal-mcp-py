@@ -35,11 +35,9 @@ def status(
 
 @app.command()
 def services() -> None:
-    """List the services and their mappings."""
+    """List the services of ARCA."""
     for code, service in load_registry().services.items():
         typer.echo(f"{code}: {service.name}")
-        for mapping in service.mappings.values():
-            typer.echo(f"    {mapping.code} → {mapping.method}")
 
 
 client_app = typer.Typer(help="Clients of the MCP server and what they may use.", no_args_is_help=True)

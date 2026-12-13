@@ -9,10 +9,12 @@ def service_status(
     registry: Registry,
     service: str,
     environment: Environment,
-    wsdl_cache_ttl: int = 300,
+    wsdl_cache_ttl: int = 86400,
 ) -> dict[str, Any]:
     """Ask a service whether it is up, with its dummy method. Needs no certificate."""
-    mapping = registry.service(service).mapping("dummy")
     client, transport = build_client(registry.service(service).url(environment), wsdl_cache_ttl)
-    result = call_service(client, transport, mapping.method, {})
+    method = next((m for m in client.service._binding._operations if m.lower().endswith("dummy")), None)
+    if method is None:
+        raise ValueError(f"The service {service} has no dummy method")
+    result = call_service(client, transport, method, {})
     return {"service": service, "environment": environment.value, "status": to_plain(result.response)}

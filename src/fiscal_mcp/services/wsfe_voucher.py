@@ -3,25 +3,21 @@
 The input is the voucher as the issuer decides it, with amounts already computed.
 Only its shape is checked here: which voucher to issue, and whether its amounts
 make sense, is business logic that belongs to the guide (skill), and ARCA has the
-last word. The adapter turns the voucher into the record the cae_request mapping
-was written for (an Odoo invoice) plus its providers, so the mapping stays as
-imported; the providers follow those of l10n_ar_fiscal_ws.
+last word. The request follows the FECAESolicitar types of the WSDL.
 """
 
 import threading
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
 from ..core.errors import FiscalWsError, to_plain
-from ..core.mapping import Providers, build, read_path
 from ..core.registry import DocumentType
 from ..stores.clients import Client
 from .sessions import SessionService
-from .vouchers import get_last_voucher
 
 SERVICE = "wsfe"
 CENT = Decimal("0.01")
@@ -48,7 +44,7 @@ class Receiver(BaseModel):
         pattern=r"^\d+$", description="Número de documento, sin guiones; 0 si doc_type es 99"
     )
     vat_condition: int = Field(
-        description="Condición frente al IVA (ver wsfe_get_receiver_vat_conditions): "
+        description="Condición frente al IVA (FEParamGetCondicionIvaReceptor): "
         "1 responsable inscripto, 4 exento, 5 consumidor final, 6 monotributo…"
     )
 
@@ -56,7 +52,7 @@ class Receiver(BaseModel):
 class VatItem(BaseModel):
     """VAT of one rate. Give the net (base) or the amount with VAT included (gross); the rest is computed."""
 
-    rate_id: int = Field(description="Alícuota (ver wsfe_get_vat_rates): 3 = 0%, 4 = 10,5%, 5 = 21%…")
+    rate_id: int = Field(description="Alícuota (FEParamGetTiposIva): 3 = 0%, 4 = 10,5%, 5 = 21%…")
     base: Decimal | None = Field(default=None, description="Neto gravado de esa alícuota, sin IVA")
     gross: Decimal | None = Field(
         default=None, description="Importe con IVA incluido de esa alícuota, en lugar de base"
@@ -85,7 +81,7 @@ class VatItem(BaseModel):
 
 
 class Tribute(BaseModel):
-    tribute_id: int = Field(description="Tipo de tributo (ver wsfe_get_tribute_types)")
+    tribute_id: int = Field(description="Tipo de tributo (FEParamGetTiposTributos)")
     base: Decimal
     rate: Decimal = Field(description="Alícuota en porcentaje")
     amount: Decimal
@@ -108,7 +104,7 @@ class WsfeVoucher(BaseModel):
     """A voucher for WSFEv1, with its amounts already computed."""
 
     pos: int = Field(ge=1, description="Punto de venta")
-    voucher_type: int = Field(ge=1, description="Tipo de comprobante (ver wsfe_get_voucher_types)")
+    voucher_type: int = Field(ge=1, description="Tipo de comprobante (FEParamGetTiposCbte)")
     concept: Literal[1, 2, 3] = Field(description="1 productos, 2 servicios, 3 productos y servicios")
     receiver: Receiver
     number: int | None = Field(
@@ -122,7 +118,7 @@ class WsfeVoucher(BaseModel):
     untaxed: Decimal = Field(default=Decimal(0), description="Importe no gravado")
     exempt: Decimal = Field(default=Decimal(0), description="Importe exento")
     tributes: list[Tribute] = Field(default_factory=list)
-    currency: str = Field(default="PES", description="Código ARCA de la moneda (ver wsfe_get_currencies)")
+    currency: str = Field(default="PES", description="Código ARCA de la moneda (FEParamGetTiposMonedas)")
     currency_rate: Decimal = Field(default=Decimal(1), gt=0)
     same_currency_payment: bool = Field(default=False, description="Se cancela en la misma moneda extranjera")
     service_from: date | None = Field(default=None, description="Servicios: inicio del período")
@@ -158,9 +154,9 @@ def totals(voucher: WsfeVoucher) -> dict[str, Decimal]:
     }
 
 
-def optionals(voucher: WsfeVoucher) -> list[dict[str, str]]:
-    """The optionals given, plus those of the MiPyME documents (as _l10n_ar_fiscal_provider_optionals)."""
-    values = [{"Id": o.id, "Valor": o.value} for o in voucher.optionals]
+def optionals(voucher: WsfeVoucher) -> list[dict[str, Any]]:
+    """The optionals given, plus those of the MiPyME documents."""
+    values: list[dict[str, Any]] = [{"Id": o.id, "Valor": o.value} for o in voucher.optionals]
     given = {o.id for o in voucher.optionals}
 
     def add(code: str, value: str | None) -> None:
@@ -175,82 +171,104 @@ def optionals(voucher: WsfeVoucher) -> list[dict[str, str]]:
     return values
 
 
-def adapt(
+def _amount(value: Decimal) -> str:
+    return f"{value:.2f}"
+
+
+def _day(value: date) -> str:
+    return value.strftime("%Y%m%d")
+
+
+def cae_request(
     voucher: WsfeVoucher,
     number: int,
     today: date,
     document_type: DocumentType | None,
     issuer_cuit: str,
-) -> tuple[dict[str, Any], Providers]:
-    """The voucher as the Odoo invoice the mapping reads, and the providers it calls."""
-    amounts_by_kind = totals(voucher)
-    invoice_date = voucher.issue_date or today
+) -> dict[str, Any]:
+    """The FeCAEReq parameter of FECAESolicitar, for one voucher."""
+    amounts = totals(voucher)
+    issue_date = voucher.issue_date or today
     foreign = voucher.currency != "PES"
+    same_currency = "S" if foreign and voucher.same_currency_payment else "N"
     kind = document_type.kind if document_type else None
-    record = {
-        "journal_id": {"l10n_ar_afip_pos_number": voucher.pos},
-        "l10n_latam_document_type_id": {
-            "code": str(voucher.voucher_type),
-            "l10n_ar_letter": document_type.letter if document_type else None,
-            "internal_type": kind,
-        },
-        # Odoo keeps the concept as a selection of strings
-        "l10n_ar_afip_concept": str(voucher.concept),
-        "invoice_date": invoice_date,
-        "amount_total": amounts_by_kind["total"],
-        "amount_untaxed": amounts_by_kind["net"],
-        "l10n_ar_afip_service_start": voucher.service_from,
-        "l10n_ar_afip_service_end": voucher.service_to,
-        "currency_id": {"l10n_ar_afip_code": voucher.currency},
-        "l10n_ar_fiscal_payment_foreign_currency": "S" if foreign and voucher.same_currency_payment else "N",
-        "partner_id": {"l10n_ar_afip_responsibility_type_id": {"code": voucher.receiver.vat_condition}},
-        "l10n_ar_fiscal_period_from": voucher.period_from,
-        "l10n_ar_fiscal_period_to": voucher.period_to,
-        "reversed_entry_id": bool(voucher.related) and kind == "credit_note",
-        "debit_origin_id": bool(voucher.related) and kind == "debit_note",
-    }
-    amounts = {
-        "vat_untaxed_base_amount": amounts_by_kind["untaxed"],
-        "vat_taxable_amount": amounts_by_kind["net"],
-        "vat_exempt_base_amount": amounts_by_kind["exempt"],
-        "not_vat_taxes_amount": amounts_by_kind["tributes"],
-        "vat_amount": amounts_by_kind["vat"],
-    }
 
-    def due_payment_date(extra: dict[str, Any]) -> date | None:
-        # only asked for services and for MiPyME invoices
-        if voucher.concept == 1 and voucher.voucher_type not in FCE_INVOICE_CODES:
-            return None
-        return voucher.payment_due or invoice_date
-
-    providers: Providers = {
-        "batch_count": lambda extra: extra.get("batch_size", 1),
-        "document_code": lambda extra: voucher.receiver.doc_type,
-        "document_number": lambda extra: voucher.receiver.doc_number,
-        "invoice_number": lambda extra: number,
-        "amounts": lambda extra: amounts,
-        "due_payment_date": due_payment_date,
-        "currency_rate": lambda extra: voucher.currency_rate,
-        "vat_items": lambda extra: [
-            {"Id": i.rate_id, "BaseImp": i.base, "Importe": i.amount} for i in voucher.vat
-        ],
-        "tributes": lambda extra: [
-            {"Id": t.tribute_id, "BaseImp": t.base, "Alic": t.rate, "Importe": t.amount}
-            for t in voucher.tributes
-        ],
-        "related_invoices": lambda extra: [
-            {
+    detail: dict[str, Any] = {
+        "Concepto": voucher.concept,
+        "DocTipo": voucher.receiver.doc_type,
+        "DocNro": int(voucher.receiver.doc_number),
+        "CbteDesde": number,
+        "CbteHasta": number,
+        "CbteFch": _day(issue_date),
+        "ImpTotal": _amount(amounts["total"]),
+        "ImpTotConc": _amount(amounts["untaxed"]),
+        "ImpNeto": _amount(amounts["net"]),
+        "ImpOpEx": _amount(amounts["exempt"]),
+        "ImpTrib": _amount(amounts["tributes"]),
+        "ImpIVA": _amount(amounts["vat"]),
+    }
+    if voucher.concept != 1:
+        if voucher.service_from:
+            detail["FchServDesde"] = _day(voucher.service_from)
+        if voucher.service_to:
+            detail["FchServHasta"] = _day(voucher.service_to)
+    # the payment due date is only asked for services and for MiPyME invoices
+    if voucher.concept != 1 or voucher.voucher_type in FCE_INVOICE_CODES:
+        detail["FchVtoPago"] = _day(voucher.payment_due or issue_date)
+    detail["MonId"] = voucher.currency
+    # paid in the same foreign currency with a future date: ARCA sets the rate itself
+    if not (same_currency == "S" and issue_date > today):
+        detail["MonCotiz"] = f"{voucher.currency_rate:.6f}"
+    if foreign:
+        detail["CanMisMonExt"] = same_currency
+    detail["CondicionIVAReceptorId"] = voucher.receiver.vat_condition
+    if voucher.vat:
+        detail["Iva"] = {
+            "AlicIva": [
+                {"Id": i.rate_id, "BaseImp": _amount(i.base), "Importe": _amount(i.amount)}
+                for i in voucher.vat
+            ]
+        }
+    if voucher.tributes:
+        detail["Tributos"] = {
+            "Tributo": [
+                {
+                    "Id": t.tribute_id,
+                    "BaseImp": _amount(t.base),
+                    "Alic": _amount(t.rate),
+                    "Importe": _amount(t.amount),
+                }
+                for t in voucher.tributes
+            ]
+        }
+    if voucher.related:
+        related = []
+        for r in voucher.related:
+            item: dict[str, Any] = {
                 "Tipo": r.voucher_type,
                 "PtoVta": r.pos,
                 "Nro": r.number,
                 "Cuit": r.cuit or issuer_cuit,
-                "CbteFch": r.voucher_date,
             }
-            for r in voucher.related
-        ],
-        "optionals": lambda extra: optionals(voucher),
+            if r.voucher_date:
+                item["CbteFch"] = _day(r.voucher_date)
+            related.append(item)
+        detail["CbtesAsoc"] = {"CbteAsoc": related}
+    extra_optionals = optionals(voucher)
+    if extra_optionals:
+        detail["Opcionales"] = {"Opcional": extra_optionals}
+    if (
+        kind in ("credit_note", "debit_note")
+        and voucher.period_from
+        and voucher.period_to
+        and not voucher.related
+    ):
+        detail["PeriodoAsoc"] = {"FchDesde": _day(voucher.period_from), "FchHasta": _day(voucher.period_to)}
+
+    return {
+        "FeCabReq": {"CantReg": 1, "PtoVta": voucher.pos, "CbteTipo": voucher.voucher_type},
+        "FeDetReq": {"FECAEDetRequest": [detail]},
     }
-    return record, providers
 
 
 # one numbering at a time per CUIT, point of sale, type and environment
@@ -263,18 +281,27 @@ def _number_lock(*key: Any) -> threading.Lock:
         return _number_locks[key]
 
 
+def _raise_errors(answer: dict[str, Any]) -> None:
+    errors = _messages(answer, "Errors", "Err")
+    if errors:
+        raise FiscalWsError("; ".join(f"{e['code']}: {e['message']}" for e in errors))
+
+
+def _last_number(sessions: SessionService, client: Client, session_id: str, voucher: WsfeVoucher) -> int:
+    params = {"PtoVta": voucher.pos, "CbteTipo": voucher.voucher_type}
+    result = sessions.call_method(client, session_id, SERVICE, "FECompUltimoAutorizado", params)
+    answer = to_plain(result.response) or {}
+    _raise_errors(answer)
+    return answer.get("CbteNro") or 0
+
+
 def _prepare(
     sessions: SessionService, client: Client, session_id: str, voucher: WsfeVoucher
 ) -> tuple[dict[str, Any], int]:
     session = sessions.get(client, session_id)
-    number = voucher.number
-    if number is None:
-        last = get_last_voucher(sessions, client, session_id, SERVICE, voucher.pos, voucher.voucher_type)
-        number = (last["last_number"] or 0) + 1
+    number = voucher.number or _last_number(sessions, client, session_id, voucher) + 1
     document_type = sessions.registry.document_type(voucher.voucher_type)
-    record, providers = adapt(voucher, number, date.today(), document_type, session.cuit)
-    mapping = sessions.registry.service(SERVICE).mapping("cae_request")
-    return build(mapping, record, {"batch_size": 1}, providers), number
+    return {"FeCAEReq": cae_request(voucher, number, date.today(), document_type, session.cuit)}, number
 
 
 def _plain_totals(voucher: WsfeVoucher) -> dict[str, str]:
@@ -310,29 +337,28 @@ def authorize_voucher(
     session = sessions.get(client, session_id)
     with _number_lock(session.cuit, session.environment, voucher.pos, voucher.voucher_type):
         payload, number = _prepare(sessions, client, session_id, voucher)
-        request = sessions.registry.service(SERVICE).mapping("cae_request")
-        answer = to_plain(sessions.call(client, session_id, request, payload).response) or {}
+        result = sessions.call_method(client, session_id, SERVICE, "FECAESolicitar", payload)
+        answer = to_plain(result.response) or {}
 
     errors = _messages(answer, "Errors", "Err")
-    response_mapping = sessions.registry.service(SERVICE).mapping("cae_response")
-    details = read_path(answer, response_mapping.batch_response_path) or []
+    details = ((answer.get("FeDetResp") or {}).get("FECAEDetResponse")) or []
     if not details:
         raise FiscalWsError(
             "; ".join(f"{e['code']}: {e['message']}" for e in errors) or "Empty answer from ARCA"
         )
-    values = build(response_mapping, details[0])
-    result = values.get("l10n_ar_fiscal_result")
-    due = values.get("l10n_ar_fiscal_auth_code_due")
+    detail = details[0]
+    result = detail.get("Resultado")
+    due = detail.get("CAEFchVto")
     return {
         "approved": result == "A",
         "result": result,
-        "cae": values.get("l10n_ar_fiscal_auth_code") or None,
-        "cae_due": due.isoformat() if due else None,
+        "cae": detail.get("CAE") or None,
+        "cae_due": datetime.strptime(due, "%Y%m%d").date().isoformat() if due else None,
         "pos": voucher.pos,
         "voucher_type": voucher.voucher_type,
         "number": number,
         "totals": _plain_totals(voucher),
-        "observations": _messages(details[0], "Observaciones", "Obs"),
+        "observations": _messages(detail, "Observaciones", "Obs"),
         "errors": errors,
         "events": _messages(answer, "Events", "Evt"),
     }

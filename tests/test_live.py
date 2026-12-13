@@ -8,7 +8,7 @@ from fiscal_mcp.services.status import service_status
 pytestmark = pytest.mark.live
 
 
-@pytest.mark.parametrize("service", load_registry().with_dummy())
+@pytest.mark.parametrize("service", sorted(s for s in load_registry().services if s != "LoginCms"))
 def test_dummy(service):
     result = service_status(load_registry(), service, Environment.HOMOLOGATION)
     assert result["status"]

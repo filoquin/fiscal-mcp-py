@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from enum import StrEnum
 from functools import wraps
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings
@@ -13,15 +13,9 @@ from pydantic import Field
 from .auth import ClientTokenVerifier
 from .core.errors import AccessDenied, FiscalWsError, SecretError, SessionError
 from .core.registry import WSAA_CODE, Environment, load_registry
-from .services import wsfe_voucher
+from .services import generic, wsfe_voucher
 from .services.sessions import SessionService
 from .services.status import service_status as check_service
-from .services.taxpayer import get_taxpayer as fetch_taxpayer
-from .services.vouchers import get_document_types as fetch_document_types
-from .services.vouchers import get_last_voucher as fetch_last_voucher
-from .services.vouchers import get_param_table
-from .services.vouchers import get_points_of_sale as fetch_points_of_sale
-from .services.vouchers import get_voucher as fetch_voucher
 from .services.wsfe_voucher import WsfeVoucher
 from .settings import Settings
 from .stores.clients import Client, JsonClientStore
@@ -50,8 +44,7 @@ server = MCPServer(
 )
 
 # enums, so the schema lists the valid codes and the client rejects any other
-DummyService = StrEnum("DummyService", {code: code for code in registry.with_dummy()})
-LoginService = StrEnum("LoginService", {code: code for code in registry.services if code != WSAA_CODE})
+ServiceCode = StrEnum("ServiceCode", {code: code for code in registry.services if code != WSAA_CODE})
 SessionId = Annotated[str, Field(description="session_id que devolvió login")]
 Cuit = Annotated[str, Field(pattern=r"^\d{11}$", description="CUIT de 11 dígitos, sin guiones")]
 
@@ -85,7 +78,7 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
 @server.tool(title="Estado de un web service de ARCA", annotations=READ_ONLY)
 @tool_errors
 def service_status(
-    service: DummyService,
+    service: ServiceCode,
     environment: Environment = Environment.HOMOLOGATION,
 ) -> dict[str, Any]:
     """Consulta si un web service de ARCA está funcionando. No pide sesión ni certificado."""
@@ -100,8 +93,11 @@ def service_status(
 def login(
     cuit: Cuit,
     services: Annotated[
-        list[LoginService],
-        Field(min_length=1, description="Servicios a usar en la sesión, por ejemplo [wsfe, ws_sr_padron_a5]"),
+        list[ServiceCode],
+        Field(
+            min_length=1,
+            description="Servicios a usar en la sesión, por ejemplo [wsfe, ws_sr_constancia_inscripcion]",
+        ),
     ],
     secret_ref: Annotated[
         str | None,
@@ -151,130 +147,43 @@ def logout(session_id: SessionId) -> dict[str, Any]:
     return {"session_id": session_id, "closed": True}
 
 
-@server.tool(title="Datos de un contribuyente (padrón A5)", annotations=READ_ONLY)
+@server.tool(title="Métodos y parámetros de un web service", annotations=READ_ONLY)
 @tool_errors
-def padron_get_taxpayer(session_id: SessionId, cuit: Cuit) -> dict[str, Any]:
-    """Datos del padrón de un contribuyente: razón social, domicilio, condición fiscal.
-
-    Pide una sesión con ws_sr_padron_a5.
-    """
-    return fetch_taxpayer(sessions, current_client(), session_id, cuit)
-
-
-@server.tool(title="WSFE: último comprobante autorizado", annotations=READ_ONLY)
-@tool_errors
-def wsfe_get_last_voucher(
-    session_id: SessionId,
-    pos: Annotated[int, Field(ge=1, description="Número de punto de venta")],
-    voucher_type: Annotated[
-        int,
-        Field(
-            ge=1, description="Código ARCA del tipo de comprobante: 1 Factura A, 6 Factura B, 11 Factura C"
-        ),
-    ],
+def describe(
+    service: ServiceCode,
+    method: Annotated[
+        str | None,
+        Field(description="Método, por ejemplo FECompUltimoAutorizado. Sin él, lista los métodos"),
+    ] = None,
+    environment: Environment = Environment.HOMOLOGATION,
 ) -> dict[str, Any]:
-    """Número del último comprobante que ARCA autorizó para un punto de venta y tipo de comprobante."""
-    return fetch_last_voucher(sessions, current_client(), session_id, "wsfe", pos, voucher_type)
+    """Lo que ofrece un web service de ARCA, leído de su WSDL. No pide sesión.
 
-
-@server.tool(title="WSFE: puntos de venta habilitados", annotations=READ_ONLY)
-@tool_errors
-def wsfe_get_points_of_sale(session_id: SessionId) -> dict[str, Any]:
-    """Puntos de venta habilitados en ARCA para factura electrónica (wsfe), con su estado.
-
-    Pide una sesión con wsfe.
+    Sin method, lista los métodos e indica cuáles son de solo lectura. Con method, devuelve sus
+    parámetros con el nombre, el tipo, si son obligatorios, si son listas y sus hijos. Las
+    credenciales no aparecen: las completa el server.
     """
-    return fetch_points_of_sale(sessions, current_client(), session_id)
+    return generic.describe(registry, service.value, method, environment, settings.wsdl_cache_ttl)
 
 
-@server.tool(title="WSFE: tipos de documento del receptor", annotations=READ_ONLY)
+@server.tool(title="Llamar a un método de lectura de un web service", annotations=READ_ONLY)
 @tool_errors
-def wsfe_get_document_types(session_id: SessionId) -> dict[str, Any]:
-    """Tipos de documento del receptor que acepta ARCA (80 CUIT, 86 CUIL, 96 DNI, 99 sin identificar…).
-
-    Es el doc_type que se manda en el receptor de wsfe_authorize_voucher. Pide una sesión con wsfe.
-    """
-    return fetch_document_types(sessions, current_client(), session_id)
-
-
-@server.tool(title="WSFE: tipos de comprobante", annotations=READ_ONLY)
-@tool_errors
-def wsfe_get_voucher_types(session_id: SessionId) -> dict[str, Any]:
-    """Tipos de comprobante de ARCA (1 Factura A, 6 Factura B, 11 Factura C, 3 nota de crédito A…).
-
-    Es el voucher_type de las demás tools de wsfe. Pide una sesión con wsfe.
-    """
-    return {"voucher_types": get_param_table(sessions, current_client(), session_id, "voucher_types")}
-
-
-@server.tool(title="WSFE: alícuotas de IVA", annotations=READ_ONLY)
-@tool_errors
-def wsfe_get_vat_rates(session_id: SessionId) -> dict[str, Any]:
-    """Alícuotas de IVA de ARCA (3 = 0%, 4 = 10,5%, 5 = 21%…). Es el rate_id del IVA de un comprobante.
-
-    Pide una sesión con wsfe.
-    """
-    return {"vat_rates": get_param_table(sessions, current_client(), session_id, "vat_rates")}
-
-
-@server.tool(title="WSFE: monedas", annotations=READ_ONLY)
-@tool_errors
-def wsfe_get_currencies(session_id: SessionId) -> dict[str, Any]:
-    """Monedas de ARCA con su código (PES, DOL, 060…). Es el currency de un comprobante.
-
-    Pide una sesión con wsfe.
-    """
-    return {"currencies": get_param_table(sessions, current_client(), session_id, "currencies")}
-
-
-@server.tool(title="WSFE: tipos de tributo", annotations=READ_ONLY)
-@tool_errors
-def wsfe_get_tribute_types(session_id: SessionId) -> dict[str, Any]:
-    """Tipos de tributo de ARCA (percepciones, impuestos internos…). Es el tribute_id de un comprobante.
-
-    Pide una sesión con wsfe.
-    """
-    return {"tribute_types": get_param_table(sessions, current_client(), session_id, "tribute_types")}
-
-
-@server.tool(title="WSFE: condiciones frente al IVA del receptor", annotations=READ_ONLY)
-@tool_errors
-def wsfe_get_receiver_vat_conditions(
+def call(
     session_id: SessionId,
-    voucher_class: Annotated[
-        Literal["A", "B", "C", "M"] | None,
-        Field(description="Letra del comprobante, para ver solo las condiciones válidas para ella"),
+    service: ServiceCode,
+    method: Annotated[str, Field(description="Método del servicio, tal como lo lista describe")],
+    params: Annotated[
+        dict[str, Any] | None,
+        Field(description="Parámetros con los nombres del WSDL, sin credenciales. Ver describe"),
     ] = None,
 ) -> dict[str, Any]:
-    """Condiciones frente al IVA del receptor (1 responsable inscripto, 5 consumidor final, 6 monotributo…).
+    """Llama a un método de solo lectura de un web service de ARCA y devuelve su respuesta tal cual.
 
-    Es el vat_condition del receptor de un comprobante. Para saber si una condición sirve para una
-    letra, consultar con voucher_class: la columna de letras de la tabla sin filtrar no es completa.
-    Pide una sesión con wsfe.
+    Los nombres y la estructura de params son los del WSDL: consultarlos antes con describe. Las
+    credenciales las agrega el server. Los errores de ARCA vienen dentro de la respuesta. Los
+    métodos que emiten (pedir CAE, autorizar) no se pueden llamar así. Pide una sesión con el servicio.
     """
-    extra = {"voucher_class": voucher_class} if voucher_class else {}
-    rows = get_param_table(sessions, current_client(), session_id, "receiver_vat_conditions", extra)
-    return {"receiver_vat_conditions": rows}
-
-
-@server.tool(title="WSFE: consultar un comprobante emitido", annotations=READ_ONLY)
-@tool_errors
-def wsfe_get_voucher(
-    session_id: SessionId,
-    pos: Annotated[int, Field(ge=1, description="Número de punto de venta")],
-    voucher_type: Annotated[
-        int,
-        Field(
-            ge=1, description="Código ARCA del tipo de comprobante: 1 Factura A, 6 Factura B, 11 Factura C"
-        ),
-    ],
-    number: Annotated[int, Field(ge=1, description="Número del comprobante")],
-) -> dict[str, Any]:
-    """Comprobante tal como lo tiene ARCA: resultado, CAE y vencimiento, receptor, fecha e importes.
-
-    Sirve para confirmar que un comprobante quedó autorizado. Pide una sesión con wsfe.
-    """
-    return fetch_voucher(sessions, current_client(), session_id, pos, voucher_type, number)
+    return generic.call(sessions, current_client(), session_id, service.value, method, params)
 
 
 @server.tool(title="WSFE: armar un comprobante sin enviarlo", annotations=READ_ONLY)

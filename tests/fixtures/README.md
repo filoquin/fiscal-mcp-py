@@ -1,5 +1,3 @@
 # Fixtures
 
-Pedidos y respuestas XML grabados en homologación, uno por caso: `<servicio>/<mapping>/<caso>.request.xml` y `.response.xml`.
-
-Antes de guardar uno, se sacan el token, el sign y cualquier dato que no deba quedar en el repo.
+`wsdl/`: WSDL de homologación de cada servicio, bajados tal cual, para los tests sin red. Si ARCA cambia un servicio, se vuelven a bajar.

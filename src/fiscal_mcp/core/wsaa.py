@@ -89,7 +89,7 @@ def login(
     environment: Environment,
     service: str,
     cms: str,
-    wsdl_cache_ttl: int = 300,
+    wsdl_cache_ttl: int = 86400,
 ) -> Ticket:
     """Exchange a signed TRA for an access ticket."""
     registry.service(service)  # fail before calling WSAA on an unknown service

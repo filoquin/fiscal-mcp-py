@@ -4,10 +4,8 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from fiscal_mcp.core.conditions import ConditionError, evaluate, matches_domain
-from fiscal_mcp.core.mapping import build
 from fiscal_mcp.core.registry import load_registry
-from fiscal_mcp.services.wsfe_voucher import VatItem, WsfeVoucher, adapt, totals
+from fiscal_mcp.services.wsfe_voucher import VatItem, WsfeVoucher, cae_request, totals
 
 ISSUER = "30111111118"
 
@@ -17,10 +15,8 @@ CONSUMER = {"doc_type": 99, "doc_number": "0", "vat_condition": 5}
 
 def payload(**fields):
     voucher = WsfeVoucher(**fields)
-    registry = load_registry()
-    record, providers = adapt(voucher, 4670, TODAY, registry.document_type(voucher.voucher_type), ISSUER)
-    mapping = registry.service("wsfe").mapping("cae_request")
-    return build(mapping, record, {"batch_size": 1}, providers)["FeCAEReq"]
+    document_type = load_registry().document_type(voucher.voucher_type)
+    return cae_request(voucher, 4670, TODAY, document_type, ISSUER)
 
 
 def test_factura_b_consumidor_final():
@@ -158,7 +154,7 @@ def test_fce_invoice_carries_due_date_and_optionals():
     (detail,) = request["FeDetReq"]["FECAEDetRequest"]
     assert detail["FchVtoPago"] == "20261203"
     assert detail["Opcionales"] == {
-        "Opcional": [{"Id": 27, "Valor": "SCA"}, {"Id": 2101, "Valor": "0110599520000001234567"}]
+        "Opcional": [{"Id": "27", "Valor": "SCA"}, {"Id": "2101", "Valor": "0110599520000001234567"}]
     }
 
 
@@ -173,7 +169,7 @@ def test_fce_credit_note_cancellation():
         fce_cancellation=True,
     )
     (detail,) = request["FeDetReq"]["FECAEDetRequest"]
-    assert detail["Opcionales"] == {"Opcional": [{"Id": 22, "Valor": "S"}]}
+    assert detail["Opcionales"] == {"Opcional": [{"Id": "22", "Valor": "S"}]}
 
 
 @pytest.mark.parametrize(
@@ -204,25 +200,6 @@ def test_business_rules_are_left_to_the_guide_and_arca(fields):
 def test_malformed_vouchers(fields):
     with pytest.raises(ValidationError):
         WsfeVoucher(**{"pos": 1, "voucher_type": 6, "concept": 1, "receiver": CONSUMER, **fields})
-
-
-def test_conditions():
-    record = {"currency_id": {"code": "DOL"}, "flag": "S", "day": date(2026, 12, 4)}
-    names = {"record": record, "today": TODAY, "extra": {}}
-    assert evaluate("record.currency_id.code != 'PES' and record.flag == 'S'", names) is True
-    assert evaluate("not (record.day > today)", names) is False
-    assert evaluate("bool(record.missing)", names) is False
-    assert matches_domain(record, "[('currency_id.code', 'in', ['DOL', 'EUR'])]")
-    assert not matches_domain(record, "[('flag', '!=', 'S')]")
-
-
-@pytest.mark.parametrize(
-    "expression",
-    ["__import__('os')", "record.__class__", "open('x')", "(lambda: 1)()", "[x for x in record]"],
-)
-def test_conditions_refuse_code(expression):
-    with pytest.raises(ConditionError):
-        evaluate(expression, {"record": {}})
 
 
 @pytest.mark.parametrize(
@@ -260,3 +237,30 @@ def test_gross_keeps_the_total():
 def test_vat_item_needs_one_amount(item):
     with pytest.raises(ValidationError):
         VatItem(**item)
+
+
+def test_the_request_fits_the_wsdl():
+    from pathlib import Path
+
+    from zeep import Client
+
+    wsdl = Client(str(Path(__file__).parent / "fixtures" / "wsdl" / "wsfe.wsdl"))
+    request = payload(
+        pos=1,
+        voucher_type=201,
+        concept=3,
+        receiver={"doc_type": 80, "doc_number": "20313932975", "vat_condition": 1},
+        vat=[{"rate_id": 5, "base": 100, "amount": 21}],
+        tributes=[{"tribute_id": 99, "base": 100, "rate": 3, "amount": 3}],
+        service_from=date(2026, 11, 1),
+        service_to=date(2026, 11, 30),
+        currency="DOL",
+        currency_rate=Decimal("1050.5"),
+        related=[{"voucher_type": 1, "pos": 1, "number": 10, "voucher_date": date(2026, 11, 1)}],
+        fce_transmission="SCA",
+        cbu="0110599520000001234567",
+    )
+    auth = {"Token": "T", "Sign": "S", "Cuit": ISSUER}
+    # zeep refuses any name or nesting the WSDL does not have
+    message = wsdl.create_message(wsdl.service, "FECAESolicitar", Auth=auth, FeCAEReq=request)
+    assert message.find(".//{http://ar.gov.afip.dif.FEV1/}CbteAsoc") is not None
