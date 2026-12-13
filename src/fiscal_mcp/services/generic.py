@@ -25,9 +25,10 @@ def describe(
 ) -> dict[str, Any]:
     """The methods of a service, or the parameters of one of them."""
     soap_client, _transport = build_client(_service_url(registry, service, environment), wsdl_cache_ttl)
+    read_only = registry.service(service).read_only
     if method is None:
-        return {"service": service, "methods": operations(soap_client)}
-    return {"service": service, **describe_operation(soap_client, method)}
+        return {"service": service, "methods": operations(soap_client, read_only)}
+    return {"service": service, **describe_operation(soap_client, method, read_only)}
 
 
 def call(
@@ -41,7 +42,7 @@ def call(
     """Call a read-only method and return the answer of ARCA as it comes, errors included."""
     if service == WSAA_CODE:
         raise ValueError("WSAA is reached through login")
-    if not is_read_method(method):
+    if not (sessions.registry.service(service).read_only or is_read_method(method)):
         raise AccessDenied(
             f"{method} is not a read-only method: issuing goes through its own tool, never a generic call"
         )

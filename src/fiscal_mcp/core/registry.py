@@ -21,6 +21,8 @@ class Service:
     code: str
     name: str
     urls: dict[Environment, str]
+    # a query-only service: every method may be called, whatever its name
+    read_only: bool = False
 
     def url(self, environment: Environment) -> str:
         return self.urls[environment]
@@ -62,6 +64,7 @@ def load_registry() -> Registry:
             code=item["code"],
             name=item["name"],
             urls={Environment(env): url for env, url in item["urls"].items()},
+            read_only=item.get("read_only", False),
         )
         for item in _read("services.yaml")["services"]
     }

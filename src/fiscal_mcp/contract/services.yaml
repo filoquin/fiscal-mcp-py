@@ -40,3 +40,21 @@ services:
   urls:
     production: https://wswss.afip.gob.ar/miargentina-ws/servicios.asmx?wsdl
     homologation: https://webserviceshomoext.afip.gob.ar/miargentina-ws/servicios.asmx?wsdl
+- code: wconsdeclaracion
+  name: 'Aduana: consulta de declaraciones (MOA)'
+  read_only: true
+  urls:
+    production: https://webservicesadu.afip.gob.ar/DIAV2/wconsdeclaracion/wconsdeclaracion.asmx?wsdl
+    homologation: https://wsaduhomoext.afip.gob.ar/DIAV2/wconsdeclaracion/wconsdeclaracion.asmx?wsdl
+- code: wconsrecaudacion
+  name: 'Aduana: consulta de recaudación (MOA)'
+  read_only: true
+  urls:
+    production: https://webservicesadu.afip.gob.ar/DIAV2/wconsrecaudacion/wconsrecaudacion.asmx?wsdl
+    homologation: https://wsaduhomoext.afip.gob.ar/diav2/wconsrecaudacion/wconsrecaudacion.asmx?wsdl
+- code: wGesTabRef
+  name: 'Aduana: tablas de referencia'
+  read_only: true
+  urls:
+    production: https://servicios3.arca.gob.ar/Dia/ws/wgesTabRef/wgesTabRef.asmx?wsdl
+    homologation: https://testdia.afip.gob.ar/Dia/ws/wgesTabRef/wgesTabRef.asmx?wsdl

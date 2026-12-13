@@ -1,10 +1,12 @@
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from zeep import Client
 
 from fiscal_mcp.core.errors import AccessDenied
+from fiscal_mcp.core.registry import load_registry
 from fiscal_mcp.core.wsaa import Ticket
 from fiscal_mcp.core.wsdl import describe_operation, is_read_method, operations, with_credentials
 from fiscal_mcp.services import generic
@@ -100,18 +102,47 @@ def test_every_issuing_method_is_blocked(clients):
         "informarFacturaAgtDptoCltv",
         "modificarOpcionTransferencia",
     }
-    methods = {m["method"]: m["read_only"] for c in clients.values() for m in operations(c)}
+    # customs query services are read-only as a whole, see test_a_query_only_service_allows_every_method
+    methods = {
+        m["method"]: m["read_only"]
+        for name, c in clients.items()
+        if name != "wconsdeclaracion"
+        for m in operations(c)
+    }
     assert issuing <= set(methods)
     assert not any(methods[m] for m in issuing)
     assert sum(methods.values()) == len(methods) - len(issuing)
 
 
 def test_call_refuses_an_issuing_method():
+    sessions = SimpleNamespace(registry=load_registry())
     with pytest.raises(AccessDenied):
-        generic.call(None, None, "sid", "wsfe", "FECAESolicitar", {})
+        generic.call(sessions, None, "sid", "wsfe", "FECAESolicitar", {})
     assert is_read_method("BFEGetPARAM_MON") and not is_read_method("BFEAuthorize")
 
 
 def test_describe_hides_a_block_with_only_credentials(clients):
     params = describe_operation(clients["miargentina"], "ObtenerInformacionLaboral")["params"]
     assert params == [{"name": "cuil", "type": "long", "required": True}]
+
+
+def test_a_query_only_service_allows_every_method(clients):
+    assert load_registry().service("wconsdeclaracion").read_only
+    methods = operations(clients["wconsdeclaracion"], read_only_service=True)
+    assert all(m["read_only"] for m in methods)
+    assert not is_read_method("DetalladaEstado")
+
+
+def test_customs_block_keeps_agent_type_and_role(clients):
+    client = clients["wconsdeclaracion"]
+    block = find(describe_operation(client, "DetalladaEstado")["params"], "argWSAutenticacionEmpresa")
+    assert [c["name"] for c in block["children"]] == ["TipoAgente", "Rol"]
+    params = {"argWSAutenticacionEmpresa": {"TipoAgente": "IMEX", "Rol": "IMEX"}}
+    payload = with_credentials(client, "DetalladaEstado", params, TICKET, CUIT)
+    assert payload["argWSAutenticacionEmpresa"] == {
+        "TipoAgente": "IMEX",
+        "Rol": "IMEX",
+        "Token": "TOKEN",
+        "Sign": "SIGN",
+        "CuitEmpresaConectada": CUIT,
+    }

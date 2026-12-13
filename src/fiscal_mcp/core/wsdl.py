@@ -14,8 +14,15 @@ from zeep.xsd import ComplexType
 from .wsaa import Ticket
 
 # top-level elements that hold the credentials block, and the credentials themselves
-AUTH_BLOCKS = {"auth", "authrequest", "credencial"}
-CREDENTIALS = {"token", "sign", "cuit", "cuitrepresentada"}
+AUTH_BLOCKS = {
+    "auth",
+    "authrequest",
+    "credencial",
+    "autentica",
+    "argautentica",
+    "argwsautenticacionempresa",
+}
+CREDENTIALS = {"token", "sign", "cuit", "cuitrepresentada", "cuitempresaconectada"}
 
 # fail-closed: a method not matching stays blocked, so a new one that issues is not called by mistake
 READ_METHOD = re.compile(
@@ -63,15 +70,15 @@ def _describe_element(name: str, element: Any, depth: int = 0) -> dict[str, Any]
     return node
 
 
-def operations(client: Client) -> list[dict[str, Any]]:
+def operations(client: Client, read_only_service: bool = False) -> list[dict[str, Any]]:
     """Methods of a service, telling which ones only read."""
     return [
-        {"method": name, "read_only": is_read_method(name)}
+        {"method": name, "read_only": read_only_service or is_read_method(name)}
         for name in sorted(client.service._binding._operations)
     ]
 
 
-def describe_operation(client: Client, method: str) -> dict[str, Any]:
+def describe_operation(client: Client, method: str, read_only_service: bool = False) -> dict[str, Any]:
     """Parameters of a method, without the credentials: the server fills them."""
     params = []
     for name, element in _input_elements(client, method):
@@ -84,9 +91,9 @@ def describe_operation(client: Client, method: str) -> dict[str, Any]:
             if not children:
                 continue
             node["children"] = children
-            node["note"] = "Bloque de credenciales: el server completa Token, Sign y Cuit"
+            node["note"] = "Bloque de credenciales: el server completa el token, la firma y el CUIT"
         params.append(node)
-    return {"method": method, "read_only": is_read_method(method), "params": params}
+    return {"method": method, "read_only": read_only_service or is_read_method(method), "params": params}
 
 
 def _credential(name: str, ticket: Ticket, cuit: str) -> str:
