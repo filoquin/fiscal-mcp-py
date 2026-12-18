@@ -1,6 +1,6 @@
 # fiscal-mcp
 
-Servidor MCP y CLI para los web services de ARCA (ex AFIP): autenticación WSAA, padrón, factura electrónica (WSFEv1, WSFEX, WSBFE) y factura de crédito (WSFECRED).
+Servidor MCP y CLI para los web services de ARCA (ex AFIP): autenticación WSAA, padrón, factura electrónica (WSFEv1, WSFEX, WSBFE), factura de crédito (WSFECRED) y Domicilio Fiscal Electrónico (WSCCOMU).
 
 Estado: en desarrollo.
 
@@ -36,8 +36,9 @@ Configuración por variables de entorno:
 | `call` | llama a un método **de lectura** con las credenciales de la sesión y devuelve la respuesta de ARCA tal cual |
 | `wsfe_build_voucher` | arma el pedido de CAE de un comprobante sin mandarlo |
 | `wsfe_authorize_voucher` | pide el CAE: número siguiente, IVA y totales calculados |
+| `dfe_open_communication` | abre una comunicación del Domicilio Fiscal Electrónico, con sus adjuntos. **Queda leída y, si es una notificación, notificada** |
 
-`call` no llama a métodos que emiten (pedir CAE, autorizar, aceptar o rechazar una FCE): eso va por su propia tool.
+`call` no llama a métodos con efecto en ARCA (pedir CAE, autorizar, aceptar o rechazar una FCE, abrir una comunicación): eso va por su propia tool, si la hay.
 
 ## Ejemplos
 

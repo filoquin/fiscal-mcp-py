@@ -9,7 +9,7 @@ from typing import Any
 from lxml import etree
 from requests.adapters import HTTPAdapter
 from urllib3.util.ssl_ import create_urllib3_context
-from zeep import Client, Transport
+from zeep import Client, Settings, Transport
 from zeep.wsdl import Document
 
 from .errors import FiscalWsError
@@ -21,6 +21,8 @@ ARCA_CIPHERS = "DEFAULT:!DH"
 TIMEOUT = 60
 WSDL_TTL = 24 * 60 * 60
 WSDL_RETRY = 5 * 60
+# veconsumerws answers with the elements in another order than its own wsdl
+ZEEP_SETTINGS = Settings(xsd_ignore_sequence_order=True)
 
 # parsed wsdl and its expiry per url, shared by every call: it barely changes and fetching it is slow
 _documents: dict[str, tuple[Document, float]] = {}
@@ -76,7 +78,11 @@ def _document(url: str, ttl: int) -> Document:
         if cached and ttl > 0 and now < cached[1]:
             return cached[0]
         try:
-            document = Document(url, FiscalTransport(operation_timeout=TIMEOUT, timeout=TIMEOUT))
+            document = Document(
+                url,
+                FiscalTransport(operation_timeout=TIMEOUT, timeout=TIMEOUT),
+                settings=ZEEP_SETTINGS,
+            )
         except Exception as error:
             if cached:
                 # ARCA is down or slow: the expired wsdl still describes the service

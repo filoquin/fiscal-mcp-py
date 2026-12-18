@@ -40,6 +40,11 @@ services:
   urls:
     production: https://wswss.afip.gob.ar/miargentina-ws/servicios.asmx?wsdl
     homologation: https://webserviceshomoext.afip.gob.ar/miargentina-ws/servicios.asmx?wsdl
+- code: veconsumerws
+  name: Domicilio Fiscal Electrónico, comunicaciones de Ventanilla Electrónica (WSCCOMU)
+  urls:
+    production: https://infraestructura.afip.gob.ar/ve-ws/services/veconsumer?wsdl
+    homologation: https://stable-middleware-tecno-ext.afip.gob.ar/ve-ws/services/veconsumer?wsdl
 - code: wconsdeclaracion
   name: 'Aduana: consulta de declaraciones (MOA)'
   read_only: true

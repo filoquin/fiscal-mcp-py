@@ -1,19 +1,23 @@
+import base64
+import json
+import mimetypes
 from collections.abc import Callable
 from enum import StrEnum
 from functools import wraps
 from typing import Annotated, Any
+from urllib.parse import quote
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from mcp.types import BlobResourceContents, CallToolResult, EmbeddedResource, TextContent, ToolAnnotations
 from pydantic import Field
 
 from .auth import ClientTokenVerifier
 from .core.errors import AccessDenied, FiscalWsError, SecretError, SessionError
 from .core.registry import WSAA_CODE, Environment, load_registry
-from .services import generic, wsfe_voucher
+from .services import dfe, generic, wsfe_voucher
 from .services.sessions import SessionService
 from .services.status import service_status as check_service
 from .services.wsfe_voucher import WsfeVoucher
@@ -181,7 +185,8 @@ def call(
 
     Los nombres y la estructura de params son los del WSDL: consultarlos antes con describe. Las
     credenciales las agrega el server. Los errores de ARCA vienen dentro de la respuesta. Los
-    métodos que emiten (pedir CAE, autorizar) no se pueden llamar así. Pide una sesión con el servicio.
+    métodos con efecto en ARCA (pedir CAE, autorizar, abrir una comunicación) no se pueden llamar así.
+    Pide una sesión con el servicio.
     """
     return generic.call(sessions, current_client(), session_id, service.value, method, params)
 
@@ -214,6 +219,45 @@ def wsfe_authorize_voucher(session_id: SessionId, voucher: WsfeVoucher) -> dict[
     vencimiento y las observaciones de ARCA. Pide una sesión con wsfe.
     """
     return wsfe_voucher.authorize_voucher(sessions, current_client(), session_id, voucher)
+
+
+@server.tool(
+    title="Domicilio Fiscal Electrónico: abrir una comunicación",
+    annotations=ToolAnnotations(
+        readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True
+    ),
+)
+@tool_errors
+def dfe_open_communication(
+    session_id: SessionId,
+    communication_id: Annotated[int, Field(description="idComunicacion que da consultarComunicaciones")],
+    include_attachments: Annotated[
+        bool, Field(description="Traer también los archivos adjuntos. Pueden ser pesados")
+    ] = False,
+) -> CallToolResult:
+    """Abre una comunicación del Domicilio Fiscal Electrónico y devuelve su mensaje completo.
+
+    ARCA la registra como leída y no se puede deshacer. Si es una notificación, abrirla la da por
+    notificada ese día (RG 4280, art. 7) y empiezan a correr los plazos: hay que pedir confirmación
+    a la persona antes, una por una. Para listarlas sin abrirlas (asunto, fecha, estado) está `call`
+    con consultarComunicaciones. Pide una sesión con veconsumerws.
+    """
+    communication, files = dfe.open_communication(
+        sessions, current_client(), session_id, communication_id, include_attachments
+    )
+    attachments = [
+        EmbeddedResource(
+            type="resource",
+            resource=BlobResourceContents(
+                uri=f"dfe://{communication_id}/{number}/{quote(file.filename, safe='')}",
+                mime_type=mimetypes.guess_type(file.filename)[0] or "application/octet-stream",
+                blob=base64.b64encode(file.content).decode("ascii"),
+            ),
+        )
+        for number, file in enumerate(files, 1)
+    ]
+    text = json.dumps(communication, ensure_ascii=False, indent=2, default=str)
+    return CallToolResult(content=[TextContent(type="text", text=text), *attachments])
 
 
 def run() -> None:

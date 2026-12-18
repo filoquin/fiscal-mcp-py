@@ -101,6 +101,28 @@ Sirve para cualquier servicio registrado, aunque no tenga una skill.
 
 > **Asistente:** Sí: el servidor de aplicación, la base y la autenticación de `wsfe` responden OK en homologación.
 
+## Leer el Domicilio Fiscal Electrónico
+
+El servicio es `veconsumerws` (ARCA lo llama WSCCOMU). El certificado tiene que estar asociado a ese servicio; si no, el login contesta «Computador no autorizado a acceder al servicio». El login y los listados están probados en homologación, con un buzón vacío; abrir una comunicación real, todavía no.
+
+> **Persona:** ¿Tengo algo nuevo de ARCA?
+
+`call` a `consultarComunicaciones`. Listar no marca nada como leído:
+
+```json
+{"filter": {"estado": 1, "fechaDesde": "2026-11-20", "fechaHasta": "2026-12-18"}}
+```
+
+- `estado`: 1 no leída, 2 leída. Sin él, vienen todas.
+- Fechas `YYYY-MM-DD`, con un período de hasta 31 días y hasta 360 días hacia atrás. Para un rango más largo se hacen varias consultas.
+- Viene paginado, de a 10 si no se manda `resultadosPorPagina`: si `totalPaginas` es mayor que 1, se repite con `pagina`.
+
+> **Asistente:** Tenés 2 sin leer: una de Mis Facilidades del 15/12 y una intimación del 17/12, con adjunto. Si abro la intimación, **quedás notificado hoy** y empiezan a correr los plazos. ¿La abro?
+
+Solo con un sí explícito, `dfe_open_communication` con su `idComunicacion` (y `include_attachments` para traer los archivos).
+
+Abrir una comunicación, por la web o por acá, perfecciona la notificación ese día. Si no se abre, queda notificada igual a las 0 horas del lunes siguiente a que estuvo disponible. En los dos casos, si cae en día inhábil pasa al hábil siguiente ([RG 4280](https://www.argentina.gob.ar/normativa/nacional/norma-312678/texto), art. 7).
+
 ## Seguir importaciones (en preparación)
 
 Los servicios de aduana (`wconsdeclaracion`, `wconsrecaudacion`) ya están registrados, pero no están probados con datos: hace falta un CUIT que ARCA tenga registrado como importador. Así se piensa usar:

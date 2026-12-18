@@ -74,6 +74,11 @@ def test_describe_unknown_method(clients):
             "ObtenerInformacionLaboral",
             {"credencial": {"Token": "TOKEN", "Sign": "SIGN", "CUITrepresentada": CUIT}},
         ),
+        (
+            "veconsumerws",
+            "consultarComunicaciones",
+            {"authRequest": {"token": "TOKEN", "sign": "SIGN", "cuitRepresentada": CUIT}},
+        ),
         ("wsfe", "FEDummy", {}),
     ],
 )
@@ -88,7 +93,7 @@ def test_credentials_keep_the_parameters(clients):
     assert payload["PtoVta"] == 1
 
 
-def test_every_issuing_method_is_blocked(clients):
+def test_every_method_with_an_effect_is_blocked(clients):
     issuing = {
         "FECAESolicitar",
         "FECAEASolicitar",
@@ -101,6 +106,7 @@ def test_every_issuing_method_is_blocked(clients):
         "informarCancelacionTotalFECred",
         "informarFacturaAgtDptoCltv",
         "modificarOpcionTransferencia",
+        "consumirComunicacion",
     }
     # customs query services are read-only as a whole, see test_a_query_only_service_allows_every_method
     methods = {
